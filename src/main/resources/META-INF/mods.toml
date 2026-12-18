@@ -1,0 +1,34 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="auramatmos"
+version="${mod_version}"
+displayName="Auram Atmos"
+authors="cyberpwn"
+description='''Local weather, soundscapes, vapor, wind, light and RF fields for Auram.'''
+
+[[dependencies.auramatmos]]
+modId="forge"
+mandatory=true
+versionRange="[47.4.10,48)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.auramatmos]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1]"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.auramatmos]]
+modId="thaumaturge"
+mandatory=false
+versionRange="[1.1.17,)"
+ordering="AFTER"
+side="BOTH"
+
+[[mixins]]
+config="mixins.auramatmos.json"

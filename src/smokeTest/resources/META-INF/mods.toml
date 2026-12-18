@@ -1,0 +1,15 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="All Rights Reserved"
+
+[[mods]]
+modId="auramatmos_smoke"
+version="1"
+displayName="Auram Atmos field probes"
+
+[[dependencies.auramatmos_smoke]]
+modId="auramatmos"
+mandatory=true
+versionRange="[1,)"
+ordering="AFTER"
+side="BOTH"

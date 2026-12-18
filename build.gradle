@@ -1,0 +1,118 @@
+plugins {
+    id 'net.minecraftforge.gradle' version '6.0.54'
+    id 'org.spongepowered.mixin' version '0.7.38'
+}
+
+version = mod_version
+group = 'art.arcane.auram.atmos'
+java.toolchain.languageVersion = JavaLanguageVersion.of(17)
+minecraft {
+    mappings channel: 'official', version: minecraft_version
+}
+
+sourceSets {
+    smokeTest {
+        compileClasspath += sourceSets.main.output + sourceSets.main.compileClasspath
+    }
+}
+configurations.smokeTestAnnotationProcessor.extendsFrom(configurations.annotationProcessor)
+mixin {
+    add sourceSets.main, 'auramatmos.refmap.json'
+    add sourceSets.smokeTest, 'auramatmos-smoke.refmap.json'
+    config 'mixins.auramatmos.json'
+}
+
+repositories {
+    ivy {
+        url = 'https://github.com/AuramMods/NuclearCraft/releases/download'
+        patternLayout { artifact 'v[revision]/nuclearcraft-1.20.1-[revision].[ext]' }
+        metadataSources { artifact() }
+        content { includeModule 'auram.releases', 'nuclearcraft' }
+    }
+    ivy {
+        url = 'https://github.com/AuramMods/Thaumaturge/releases/download'
+        patternLayout { artifact 'v[revision]/[artifact]-[revision]-mc1.20.1-forge.[ext]' }
+        metadataSources { artifact() }
+        content { includeModule 'auram.releases', 'thaumaturge' }
+    }
+    ivy {
+        url = 'https://raw.githubusercontent.com/AuramMods/Auram'
+        patternLayout { artifact '[revision]/minecraft/mods/[artifact].[ext]' }
+        metadataSources { artifact() }
+        content { includeModule 'auram.pack', 'sable-forge-1.20.1-2.0.5-port.1' }
+    }
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
+    maven {
+        url = 'https://www.cursemaven.com'
+        content { includeGroup 'curse.maven' }
+    }
+    mavenCentral()
+}
+
+jarJar.enable()
+dependencies {
+    minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+    annotationProcessor 'org.spongepowered:mixin:0.8.5:processor'
+    compileOnly(annotationProcessor('io.github.llamalad7:mixinextras-common:0.5.0'))
+    implementation(jarJar('io.github.llamalad7:mixinextras-forge:0.5.0')) {
+        jarJar.ranged(it, '[0.5.0,)')
+    }
+    compileOnly(fg.deobf('auram.pack:sable-forge-1.20.1-2.0.5-port.1:4ca464af7702b9dc926ffe69a95b394f643eb001') { transitive = false })
+    compileOnly(fg.deobf('curse.maven:extreme-reactors-250277:7344727') { transitive = false })
+    compileOnly(fg.deobf('curse.maven:zerocore-247921:7344725') { transitive = false })
+    compileOnly(fg.deobf('auram.releases:nuclearcraft:2o.9.7-forge') { transitive = false })
+    compileOnly fg.deobf('curse.maven:tinkers-construct-74072:7449219')
+    compileOnly fg.deobf('curse.maven:mantle-74924:7414488')
+    compileOnly fg.deobf('auram.releases:thaumaturge:1.1.17')
+    compileOnly fg.deobf('maven.modrinth:mekanism:uxe1WQp4')
+    compileOnly fg.deobf('curse.maven:botania-225643:6870713')
+    compileOnly 'curse.maven:oculus-581495:6020952'
+    testImplementation 'junit:junit:4.13.2'
+}
+
+processResources {
+    inputs.property 'mod_version', mod_version
+    filesMatching('META-INF/mods.toml') { expand mod_version: mod_version }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.incremental = false
+}
+['compileJava', 'compileSmokeTestJava'].each { compileName ->
+    tasks.named(compileName, JavaCompile).configure {
+        outputs.file(layout.buildDirectory.file("tmp/${compileName}/${compileName}-refmap.json"))
+        outputs.file(layout.buildDirectory.file("tmp/${compileName}/${compileName}-mappings.tsrg"))
+    }
+}
+jar {
+    archiveClassifier = 'slim'
+    exclude 'auramatmos-smoke.refmap.json'
+    manifest.attributes('Implementation-Title': project.name, 'Implementation-Version': project.version,
+            'MixinConfigs': 'mixins.auramatmos.json')
+    finalizedBy 'reobfJar'
+}
+tasks.named('jarJar').configure {
+    archiveClassifier = ''
+    exclude 'auramatmos-smoke.refmap.json'
+    manifest.from(tasks.jar.manifest)
+    finalizedBy 'reobfJarJar'
+}
+tasks.register('smokeTestJar', Jar) {
+    from sourceSets.smokeTest.output
+    exclude 'auramatmos.refmap.json'
+    archiveClassifier = 'smoke-test'
+    manifest.attributes('MixinConfigs': 'mixins.auramatmos.smoke.json')
+    finalizedBy 'reobfSmokeTestJar'
+}
+reobf {
+    jarJar {
+        extraMappings.from layout.buildDirectory.file('tmp/compileJava/compileJava-mappings.tsrg')
+    }
+    smokeTestJar {
+        extraMappings.from layout.buildDirectory.file('tmp/compileSmokeTestJava/compileSmokeTestJava-mappings.tsrg')
+    }
+}

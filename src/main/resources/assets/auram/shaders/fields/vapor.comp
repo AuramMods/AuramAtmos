@@ -1,0 +1,269 @@
+#version 430 core
+
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+
+layout(std430, binding = 0) readonly buffer Terrain { uint terrain[]; };
+layout(std430, binding = 1) readonly buffer Wind { vec4 wind[]; };
+// Total density, displayed density, flux density, displayed flux density.
+layout(std430, binding = 2) readonly buffer Current { vec4 currentVapor[]; };
+layout(std430, binding = 3) writeonly buffer Next { vec4 nextVapor[]; };
+
+struct Proposal {
+    vec4 positive; // Density after erosion, then the three positive offers.
+    vec4 negative; // Display density, then the three negative offers.
+    vec2 flux; // Fraction of density made up of flux, then displayed flux density.
+};
+
+layout(std430, binding = 4) buffer Proposals { Proposal proposals[]; };
+layout(std430, binding = 5) buffer Capacity { float capacity[]; };
+struct Addition {
+    uint cell;
+    float density;
+    float flux;
+};
+layout(std430, binding = 6) readonly buffer Inputs {
+    float retention[WEATHER_SIDE * WEATHER_SIDE * WEATHER_SIDE];
+    vec2 weatherWind[WEATHER_WIND_SIDE * WEATHER_WIND_SIDE];
+    int firstExposedY[WEATHER_ROOF_SIDE * WEATHER_ROOF_SIDE];
+    Addition additions[];
+};
+layout(std430, binding = 7) buffer Telemetry {
+    int minimum[3];
+    int maximum[3];
+    int outgoing;
+    int incoming;
+    int drainCount;
+    int drainPadding;
+    // Cell, density bits and flux bits for each cell drained outside the kept bounds.
+    uint drained[];
+};
+layout(rgba8, binding = 0) writeonly uniform image3D volume;
+
+uniform int phase;
+uniform int atlasLayer;
+uniform int additionCount;
+uniform bool hasWind;
+uniform bool hasWeatherWind;
+uniform ivec4 planetGrid;
+uniform ivec3 weatherOrigin;
+uniform ivec3 shift;
+uniform ivec3 regionMin;
+uniform ivec3 regionMax;
+uniform ivec3 previousMin;
+uniform ivec3 previousMax;
+uniform int outletInside;
+uniform int outletOutside;
+uniform bool hasKeep;
+uniform ivec3 keepMin;
+uniform ivec3 keepMax;
+
+const float MIN_DENSITY = 0.001;
+const float MIN_WIND = 0.004;
+const vec3 POSITIVE = vec3(0.09, 0.36, 0.09);
+const vec3 NEGATIVE = vec3(0.09, 0.025, 0.09);
+const float TRANSPORT_RATE = 0.745;
+const ivec3 DIRECTIONS[3] = ivec3[3](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
+shared uint groupVisible;
+
+bool inRegion(ivec3 pos, ivec3 low, ivec3 high) {
+    return all(greaterThanEqual(pos, low)) && all(lessThan(pos, high));
+}
+
+int indexOf(ivec3 pos) {
+    return pos.x + VAPOR_SIDE * (pos.y + VAPOR_SIDE * pos.z);
+}
+
+int regionIndex(ivec3 pos, ivec3 low, ivec3 high) {
+    ivec3 local = pos - low;
+    ivec2 size = (high - low).xy;
+    return local.x + size.x * (local.y + size.y * local.z);
+}
+
+int workIndex(ivec3 pos) {
+    return regionIndex(pos, regionMin, regionMax);
+}
+
+bool openCell(int index) {
+    return (terrain[index >> 5] & (1u << uint(index & 31))) != 0u;
+}
+
+int nodeAt(ivec3 pos) {
+    ivec3 cell = pos - (VAPOR_SIDE - WIND_BLOCK_SIDE) / 2;
+    if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(WIND_BLOCK_SIDE)))) return -1;
+    return int(terrain[VAPOR_OPEN_WORDS + cell.x + WIND_BLOCK_SIDE * (cell.y + WIND_BLOCK_SIDE * cell.z)]);
+}
+
+vec3 sampleWind(ivec3 pos, int center) {
+    vec3 base = wind[center].xyz;
+    vec3 nearby = vec3(0);
+    for (int axis = 0; axis < 3; ++axis) {
+        int sign = ((pos[axis] & 1) == 0) ? -1 : 1;
+        int neighbor = nodeAt(pos + sign * DIRECTIONS[axis]);
+        if (neighbor >= 0) nearby += wind[neighbor].xyz - base;
+    }
+    return base + 0.25 * nearby;
+}
+
+vec2 outsideWind(ivec3 pos) {
+    ivec3 column = pos + weatherOrigin;
+    if (column.y < firstExposedY[column.x + WEATHER_ROOF_SIDE * column.z]) return vec2(0.0);
+    vec2 grid = (vec2(column.xz) + 8.5) / 16.0;
+    ivec2 knot = ivec2(grid);
+    vec2 f = fract(grid);
+    int nearRow = knot.x + WEATHER_WIND_SIDE * knot.y;
+    int farRow = nearRow + WEATHER_WIND_SIDE;
+    return WEATHER_FORCE * mix(mix(weatherWind[nearRow], weatherWind[nearRow + 1], f.x),
+                              mix(weatherWind[farRow], weatherWind[farRow + 1], f.x), f.y);
+}
+
+void propose(ivec3 pos, int index, bool open) {
+    vec4 previous = vec4(0);
+    if (open && inRegion(pos + shift, previousMin, previousMax)) {
+        previous = currentVapor[regionIndex(pos + shift, previousMin, previousMax)];
+    }
+    ivec3 weather = pos >> WEATHER_SHIFT;
+    float amount = previous.x * retention[weather.x + WEATHER_SIDE * (weather.y + WEATHER_SIDE * weather.z)];
+    if (amount < MIN_DENSITY) amount = 0.0;
+
+    vec3 directed = vec3(0);
+    float base = amount;
+    if (amount > 0.0 && (hasWind || hasWeatherWind)) {
+        int node = hasWind ? nodeAt(pos) : -1;
+        vec3 vector = node < 0 ? vec3(0.0) : sampleWind(pos, node);
+        if (hasWeatherWind) vector.xz += outsideWind(pos);
+        float speed = length(vector);
+        if (speed >= MIN_WIND) {
+            float bias = min(0.98, 5.0 * speed);
+            float total = dot(abs(vector), vec3(1.0));
+            directed = vector * (amount * bias * (TRANSPORT_RATE + 0.24 * bias) / total);
+            base *= 1.0 - bias;
+        }
+    }
+    vec3 positive = POSITIVE, negative = NEGATIVE;
+    if (planetGrid.w != 0) {
+        ivec3 cell = planetGrid.xyz + pos;
+        ivec3 a = abs(cell);
+        int axis = a.y >= a.x && a.y >= a.z ? 1 : a.x >= a.z ? 0 : 2;
+        positive = negative = vec3(0.09);
+        positive[axis] = cell[axis] >= 0 ? 0.36 : 0.025;
+        negative[axis] = cell[axis] >= 0 ? 0.025 : 0.36;
+    }
+    proposals[index].positive = vec4(amount, base * positive + max(vec3(0), directed));
+    proposals[index].negative = vec4(previous.y, base * negative + max(vec3(0), -directed));
+    proposals[index].flux = vec2(amount > 0.0 ? previous.z / previous.x : 0.0, previous.w);
+}
+
+float offeredInto(ivec3 pos) {
+    float total = 0;
+    for (int axis = 0; axis < 3; ++axis) {
+        ivec3 lower = pos - DIRECTIONS[axis];
+        ivec3 upper = pos + DIRECTIONS[axis];
+        if (inRegion(lower, regionMin, regionMax)) total += proposals[workIndex(lower)].positive[axis + 1];
+        if (inRegion(upper, regionMin, regionMax)) total += proposals[workIndex(upper)].negative[axis + 1];
+    }
+    return total;
+}
+
+vec2 injection(int index) {
+    int low = 0, high = additionCount - 1;
+    while (low <= high) {
+        int middle = (low + high) / 2;
+        Addition source = additions[middle];
+        int at = int(source.cell);
+        if (at == index) return vec2(source.density, source.flux);
+        if (at < index) low = middle + 1;
+        else high = middle - 1;
+    }
+    return vec2(0.0);
+}
+
+void meter(int from, int to, float amount) {
+    if (from == outletInside && to == outletOutside) atomicAdd(outgoing, int(round(amount * 16777216.0)));
+    if (from == outletOutside && to == outletInside) atomicAdd(incoming, int(round(amount * 16777216.0)));
+}
+
+void apply(ivec3 pos, int index, int cell, bool open) {
+    if (gl_LocalInvocationIndex == 0u) groupVisible = 0u;
+    barrier();
+
+    if (!open) {
+        nextVapor[index] = vec4(0);
+        imageStore(volume, pos + ivec3(0, 0, atlasLayer), vec4(0));
+    } else {
+        Proposal proposed = proposals[index];
+        float amount = proposed.positive.x;
+        float flux = amount * proposed.flux.x;
+        float accepted = capacity[index];
+
+        for (int axis = 0; axis < 3; ++axis) {
+            ivec3 lower = pos - DIRECTIONS[axis];
+            ivec3 upper = pos + DIRECTIONS[axis];
+            if (inRegion(lower, regionMin, regionMax)) {
+                int neighbor = workIndex(lower);
+                float outflow = proposed.negative[axis + 1] * capacity[neighbor];
+                float inflow = proposals[neighbor].positive[axis + 1] * accepted;
+                amount += inflow - outflow;
+                flux += inflow * proposals[neighbor].flux.x - outflow * proposed.flux.x;
+                if (outletInside >= 0) meter(cell, indexOf(lower), outflow);
+            }
+            if (inRegion(upper, regionMin, regionMax)) {
+                int neighbor = workIndex(upper);
+                float outflow = proposed.positive[axis + 1] * capacity[neighbor];
+                float inflow = proposals[neighbor].negative[axis + 1] * accepted;
+                amount += inflow - outflow;
+                flux += inflow * proposals[neighbor].flux.x - outflow * proposed.flux.x;
+                if (outletInside >= 0) meter(cell, indexOf(upper), outflow);
+            }
+        }
+
+        vec2 added = injection(cell);
+        float admitted = min(added.x, max(0.0, 1.0 - amount));
+        amount = clamp(amount + admitted, 0.0, 1.0);
+        if (added.x > 0.0) flux += admitted * (added.y / added.x);
+        flux = clamp(flux, 0.0, amount);
+        bool released = false;
+        if (hasKeep && amount >= MIN_DENSITY && !inRegion(pos, keepMin, keepMax)) {
+            int slot = atomicAdd(drainCount, 1);
+            if (slot < VAPOR_DRAIN_CAPACITY) {
+                drained[3 * slot] = uint(cell);
+                drained[3 * slot + 1] = floatBitsToUint(amount);
+                drained[3 * slot + 2] = floatBitsToUint(flux);
+                amount = 0.0;
+                flux = 0.0;
+                released = true;
+            }
+        }
+        float previous = proposed.negative.x;
+        float blend = amount > previous ? 0.13 : 0.25;
+        float shown = released ? 0.0 : mix(previous, amount, blend);
+        if (shown < MIN_DENSITY) shown = 0.0;
+        float shownFlux = min(shown, mix(proposed.flux.y, flux, blend));
+        nextVapor[index] = vec4(amount, shown, flux, shownFlux);
+        imageStore(volume, pos + ivec3(0, 0, atlasLayer), vec4(previous, shown, 1, shownFlux));
+        if (shown > 0 || previous > 0 || amount >= MIN_DENSITY) atomicOr(groupVisible, 1u);
+    }
+    barrier();
+    if (gl_LocalInvocationIndex == 0u && groupVisible != 0u) {
+        ivec3 base = regionMin + ivec3(gl_WorkGroupID) * 4;
+        for (int axis = 0; axis < 3; ++axis) {
+            atomicMin(minimum[axis], base[axis]);
+            atomicMax(maximum[axis], base[axis] + 4);
+        }
+    }
+}
+
+void main() {
+    ivec3 pos = regionMin + ivec3(gl_GlobalInvocationID);
+    if (phase == 3) {
+        imageStore(volume, pos + ivec3(0, 0, atlasLayer), vec4(0));
+        return;
+    }
+    int index = workIndex(pos);
+    int cell = indexOf(pos);
+    bool open = openCell(cell);
+    if (phase == 0) propose(pos, index, open);
+    else if (phase == 1) {
+        float inFlow = open ? offeredInto(pos) : 0.0;
+        capacity[index] = inFlow > 0.0 ? min(1.0, (1.0 - proposals[index].positive.x) / inFlow) : 0.0;
+    } else apply(pos, index, cell, open);
+}

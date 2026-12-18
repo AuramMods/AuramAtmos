@@ -1,0 +1,14 @@
+{
+  "auram.map.radar.humidity": "Humidity radar",
+  "auram.map.radar.humidity.legend": "Tan is dry. Cyan is humid.",
+  "auram.map.radar.pressure": "Pressure radar",
+  "auram.map.radar.pressure.legend": "Violet is low pressure. Gold is high.",
+  "auram.map.radar.wind": "Wind radar",
+  "auram.map.radar.wind.legend": "Red east, lime south, cyan west, violet north.",
+  "auram.map.radar.precipitation": "Precipitation radar",
+  "auram.map.radar.precipitation.legend": "Blue is light precipitation. Orange is heavy.",
+  "auram.map.radar.haboob": "Haboob radar",
+  "auram.map.radar.haboob.legend": "Tan marks blowing sand. Bright orange is the strongest part of the storm.",
+  "auram.map.radar.flux": "Flux Radar",
+  "auram.map.radar.flux.legend": "Brighter purple marks stronger Thaumcraft flux. Requires Thaumic Sense rank 2."
+}

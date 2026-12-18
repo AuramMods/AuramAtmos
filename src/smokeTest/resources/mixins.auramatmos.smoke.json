@@ -1,0 +1,8 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "art.arcane.auram.atmos.smoke.mixin",
+  "compatibilityLevel": "JAVA_17",
+  "refmap": "auramatmos-smoke.refmap.json",
+  "mixins": ["FieldPayloadAccess", "FieldPacketProbeMixin"]
+}
