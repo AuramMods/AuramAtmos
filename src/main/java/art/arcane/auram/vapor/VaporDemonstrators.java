@@ -209,6 +209,7 @@ public final class VaporDemonstrators {
     public static void unload(ChunkEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {
             var pos = event.getChunk().getPos();
+            VaporSources.discardPulses(level, pos);
             VaporSources.stopInChunk(level, FIRE, pos);
             VaporSources.stopInChunk(level, LAVA_CAULDRON, pos);
             VaporSources.stopInChunk(level, NITOR, pos);

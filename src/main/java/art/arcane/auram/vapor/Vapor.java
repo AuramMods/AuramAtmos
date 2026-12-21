@@ -7,14 +7,22 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /** World-space Vapor sources. Invoke on the thread that owns the level. */
 public final class Vapor {
     public static final int MAX_RADIUS = 12;
 
     private Vapor() {
+    }
+
+    public static boolean smoky(ServerLevel level, Vec3 from, Vec3 to, Predicate<Vec3> cleared) {
+        assertServerThread(level);
+        if (!(from.distanceToSqr(to) <= 18 * 18)) return false;
+        return VaporSources.smoky(level, new VaporSightLine(from, to, cleared));
     }
 
     /** Adds density in [0, 1] at one air cell. */

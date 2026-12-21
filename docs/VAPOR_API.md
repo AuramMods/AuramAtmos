@@ -22,6 +22,18 @@ Full collision cubes and fluid-filled cells block transport. Partial collision
 shapes, including doors, trapdoors, levers, and ladders, have the same capacity
 and transfer rates as air.
 
+## Checking a line of sight
+
+Call `Vapor.smoky(level, from, to, cleared)` on the server thread. Keep the
+two points within 18 blocks. Longer lines return false. For each sample,
+return true from `cleared` if a vent has cleared that spot. Pass
+`point -> false` when there are no vents.
+
+The check follows wind and rising smoke from active emitters and the last
+32 ticks of pulses. It only reads loaded terrain. A wall stops a plume,
+and Flux gas doesn't count as smoke. Check ordinary line of sight separately.
+This is a server estimate, not a reading from the player's shader.
+
 ## Built-in emitters
 
 | Source | Density |

@@ -17,6 +17,7 @@ import net.minecraftforge.eventbus.api.EventPriority;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -37,6 +38,7 @@ public final class VaporSources {
             .comparing(VaporNetwork.Emitter::id).thenComparing(VaporNetwork.Emitter::position);
 
     private record ActiveEmitter(VaporNetwork.Emitter emitter, long expiresAt) {}
+    private record Burst(VaporNetwork.Pulse pulse, long time) {}
     private record Sent(List<VaporNetwork.Emitter> emitters, long nextRefresh) {}
     private record ModernSent(Map<Key, VaporNetwork.Emitter> sources, int revision) {}
 
@@ -48,7 +50,24 @@ public final class VaporSources {
         LevelSources sources = LEVELS.computeIfAbsent(level, unused -> new LevelSources());
         if (sources.pulses.size() == VaporNetwork.MAX_PULSES_PER_TICK) return false;
         sources.pulses.add(pulse);
+        sources.bursts.addLast(new Burst(pulse, level.getGameTime()));
         return true;
+    }
+
+    static boolean smoky(ServerLevel level, VaporSightLine line) {
+        LevelSources sources = LEVELS.get(level);
+        if (sources != null) {
+            long now = level.getGameTime();
+            for (var burst : sources.bursts) {
+                if (line.intersects(level, burst.pulse, now - burst.time)) return true;
+            }
+            for (var entry : sources.emitters.entrySet()) {
+                var active = entry.getValue();
+                if (active.expiresAt > now && line.nearby(active.emitter.position(), VaporSightLine.REACH)
+                        && level.hasChunkAt(entry.getKey().anchor()) && line.intersects(level, active.emitter)) return true;
+            }
+        }
+        return line.localSources(level);
     }
 
     static boolean set(ServerLevel level, VaporNetwork.Emitter emitter) {
@@ -88,6 +107,14 @@ public final class VaporSources {
                 && (key.anchor().getX() >> 4) == chunk.x && (key.anchor().getZ() >> 4) == chunk.z);
     }
 
+    static void discardPulses(ServerLevel level, ChunkPos chunk) {
+        var sources = LEVELS.get(level);
+        if (sources == null) return;
+        long key = chunk.toLong();
+        sources.pulses.removeIf(pulse -> ChunkPos.asLong(pulse.position()) == key);
+        sources.bursts.removeIf(burst -> ChunkPos.asLong(burst.pulse.position()) == key);
+    }
+
     @SubscribeEvent
     public static void unload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) LEVELS.remove(level);
@@ -100,8 +127,11 @@ public final class VaporSources {
         LevelSources sources = LEVELS.get(level);
         if (sources == null) return;
         sources.emitters.values().removeIf(emitter -> emitter.expiresAt <= level.getGameTime());
+        while (!sources.bursts.isEmpty() && level.getGameTime() - sources.bursts.getFirst().time >= VaporSightLine.LIFETIME) {
+            sources.bursts.removeFirst();
+        }
         sources.dispatch(level);
-        if (sources.emitters.isEmpty() && sources.pulses.isEmpty() && sources.sent.isEmpty() && sources.modern.isEmpty()) LEVELS.remove(level);
+        if (sources.emitters.isEmpty() && sources.bursts.isEmpty() && sources.sent.isEmpty() && sources.modern.isEmpty()) LEVELS.remove(level);
     }
 
     private record Candidate(Key key, VaporNetwork.Emitter emitter, double distance) {}
@@ -109,6 +139,7 @@ public final class VaporSources {
     private static final class LevelSources {
         private final Map<Key, ActiveEmitter> emitters = new HashMap<>();
         private final List<VaporNetwork.Pulse> pulses = new ArrayList<>();
+        private final ArrayDeque<Burst> bursts = new ArrayDeque<>();
         private final Map<ServerPlayer, Sent> sent = new IdentityHashMap<>();
         private final Map<ServerPlayer, ModernSent> modern = new IdentityHashMap<>();
 
