@@ -33,6 +33,8 @@ public final class WeatherRadarTexture {
     private static ShaderInstance mapShader;
     private static DynamicTexture texture;
     private static int[] cells;
+    private static int[] readings;
+    private static FalloutSurvey.Route route = FalloutSurvey.Route.NONE;
     private static int rasterSide;
     private static WeatherNetwork.Window sampled;
     private static WeatherRadarLayer sampledLayer;
@@ -51,7 +53,7 @@ public final class WeatherRadarTexture {
             graphics.blit(LOCATION, 0, 0, side, side, 0f, 0f, rasterSide, rasterSide, rasterSide, rasterSide);
             return;
         }
-        mapShader.safeGetUniform("BlocksPerSample").set(sampledLayer == WeatherRadarLayer.FLUX ? 8f : 16f);
+        mapShader.safeGetUniform("BlocksPerSample").set(16f * (2 * sampled.radius() + 1) / rasterSide);
         RenderSystem.setShader(() -> mapShader);
         RenderSystem.setShaderTexture(0, LOCATION);
         var pose = graphics.pose().last().pose();
@@ -66,6 +68,13 @@ public final class WeatherRadarTexture {
     }
 
     public static void toggle(WeatherRadarLayer requested) {
+        if (requested == WeatherRadarLayer.RADIATION) {
+            var preference = WeatherConfig.RADIATION_RADAR;
+            preference.set(!preference.get());
+            preference.save();
+            release();
+            return;
+        }
         var preference = WeatherConfig.RADAR_LAYER;
         var layer = preference.get() == requested ? WeatherRadarLayer.OFF : requested;
         preference.set(layer);
@@ -74,7 +83,23 @@ public final class WeatherRadarTexture {
     }
 
     public static boolean canUse(WeatherRadarLayer layer) {
+        if (layer == WeatherRadarLayer.RADIATION) return WeatherClient.surveyRank() > 0;
         return AtmosClient.canUse(layer);
+    }
+
+    public static boolean showFallout() {
+        return WeatherClient.surveyRank() > 0 && WeatherConfig.RADIATION_RADAR.get();
+    }
+
+    public static boolean mark(int column, int row) {
+        if (!showFallout() || WeatherClient.surveyRank() < 3) return false;
+        boolean marked = WeatherClient.SURVEY.mark(column, row);
+        nextRefresh = 0;
+        return marked;
+    }
+
+    public static String routeKey() {
+        return "auram.map.radar.radiation." + route.name().toLowerCase(java.util.Locale.ROOT);
     }
 
     public static WeatherRadarLayer visibleLayer() {
@@ -84,15 +109,18 @@ public final class WeatherRadarTexture {
 
     public static WeatherNetwork.Window snapshot() {
         var layer = visibleLayer();
-        var view = layer == WeatherRadarLayer.OFF ? null : WeatherClient.radarWindow(layer == WeatherRadarLayer.FLUX);
+        boolean fallout = showFallout();
+        var view = layer == WeatherRadarLayer.OFF && !fallout ? null : WeatherClient.radarWindow(fallout || layer == WeatherRadarLayer.FLUX);
         if (view == null) {
             release();
             return null;
         }
         long now = System.nanoTime();
-        if (sampled == null || sampledLayer != layer || sampled.id() != view.id()
+        if (fallout && view.fluxOnly() && layer != WeatherRadarLayer.FLUX) layer = WeatherRadarLayer.OFF;
+        if (sampled == null || sampledLayer != layer || sampled.id() != view.id() || fallout != (readings != null)
+                || fallout && (sampled.x() != view.x() || sampled.z() != view.z())
                 || sampled.radius() != view.radius() || now >= nextRefresh) {
-            refresh(view, layer);
+            refresh(view, layer, fallout);
             nextRefresh = now + REFRESH_NANOS;
         }
         return sampled;
@@ -102,25 +130,36 @@ public final class WeatherRadarTexture {
         return texture.getId();
     }
 
-    private static void refresh(WeatherNetwork.Window view, WeatherRadarLayer layer) {
+    private static void refresh(WeatherNetwork.Window view, WeatherRadarLayer layer, boolean fallout) {
         int radius = view.radius();
         int side = radius * 2 + 1;
         boolean flux = layer == WeatherRadarLayer.FLUX;
-        int samplesPerChunk = flux ? 2 : 1;
+        int samplesPerChunk = fallout ? (radius <= 96 ? 8 : 4) : flux ? 2 : 1;
         int size = side * samplesPerChunk;
-        if (texture == null || rasterSide != size) {
+        if (texture == null || rasterSide != size || cells.length != side * side || fallout != (readings != null)) {
             release();
             cells = new int[side * side];
+            if (fallout) readings = new int[side * side];
             rasterSide = size;
             texture = new DynamicTexture(size, size, false);
             Minecraft.getInstance().getTextureManager().register(LOCATION, texture);
         }
-        WeatherClient.copyRadarCells(view, cells, flux);
+        if (layer != WeatherRadarLayer.OFF) WeatherClient.copyRadarCells(view, cells, flux);
+        if (fallout) {
+            route = WeatherClient.SURVEY.snapshot(readings, view.x(), view.z(), radius, view.surveyRank(), WeatherClient.seconds());
+        }
         var image = texture.getPixels();
         for (int z = 0; z < size; z++) {
             for (int x = 0; x < size; x++) {
-                int color = flux ? fluxPixel(cells, side, (x + .5f) / 2f, (z + .5f) / 2f, radius, view.localFlux())
-                        : pixel(layer, cells[z * side + x], x - radius, z - radius, radius);
+                int column = x / samplesPerChunk;
+                int row = z / samplesPerChunk;
+                int index = row * side + column;
+                int color = layer == WeatherRadarLayer.OFF ? 0 : flux ? fluxPixel(cells, side,
+                        (x + .5f) / samplesPerChunk, (z + .5f) / samplesPerChunk, radius, view.localFlux())
+                        : pixel(layer, cells[index], column - radius, row - radius, radius);
+                if (fallout) {
+                    color = FalloutSurvey.overlay(readings[index], x % samplesPerChunk, z % samplesPerChunk, samplesPerChunk, color);
+                }
                 image.setPixelRGBA(x, z, color);
             }
         }
@@ -219,6 +258,8 @@ public final class WeatherRadarTexture {
             texture = null;
         }
         cells = null;
+        readings = null;
+        route = FalloutSurvey.Route.NONE;
         sampled = null;
     }
 }

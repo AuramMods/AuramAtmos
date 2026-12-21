@@ -225,7 +225,24 @@ public final class OverworldWeather {
     public static double transportedRadiation(ServerLevel level, BlockPos pos) {
         Session session = sessionFor(level);
         if (!sessionEnabled(session, level)) return 0;
-        return session.simulation.radiationSnapshot().rate(WeatherSweep.key(pos.getX() >> 4, pos.getZ() >> 4));
+        return session.simulation.exposure(WeatherSweep.key(pos.getX() >> 4, pos.getZ() >> 4));
+    }
+
+    public static void airFilters(ServerLevel level, Map<ChunkPos, Double> removal) {
+        Session session = sessionFor(level);
+        if (session == null || session.level != level) return;
+        var filters = new HashMap<Long, Double>();
+        removal.forEach((pos, value) -> {
+            if (value > 0 && Double.isFinite(value)) filters.put(WeatherSweep.key(pos.x, pos.z), Math.min(1, value));
+        });
+        session.simulation.airFilters(filters);
+    }
+
+    public static net.minecraft.world.phys.Vec3 falloutWind(ServerLevel level, BlockPos pos) {
+        Session session = sessionFor(level);
+        if (!sessionEnabled(session, level)) return net.minecraft.world.phys.Vec3.ZERO;
+        var wind = session.simulation.windAt(pos.getX() >> 4, pos.getZ() >> 4, level.getGameTime(), session.speed);
+        return new net.minecraft.world.phys.Vec3(wind.x(), 0, wind.z());
     }
 
     /** Called during Thaumaturge's loaded-chunk aura tick, on the server thread. */
@@ -271,6 +288,13 @@ public final class OverworldWeather {
     static WeatherSimulation.Cell cell(ServerLevel level, int x, int z) {
         Session session = precipitationSession(level);
         return session != null && session.level == level ? session.simulation.cell(x, z) : null;
+    }
+
+    public static float[] blowingSand(ServerLevel level, BlockPos position) {
+        if (!WeatherNetwork.isDustDimension(level.dimension())) return null;
+        Session session = sessionFor(level);
+        if (!sessionEnabled(session, level)) return null;
+        return HaboobFront.sample(session.simulation.snapshot(), position.getX() >> 4, position.getZ() >> 4);
     }
 
     public static boolean precipitating(ServerLevel level, ChunkPos position) {

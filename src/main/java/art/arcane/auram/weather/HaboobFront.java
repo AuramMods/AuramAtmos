@@ -14,6 +14,27 @@ final class HaboobFront {
     private final float[] horizontal = new float[PADDED_SIZE * TILE_SIZE];
     private final int[] coverage = new int[PADDED_SIZE * TILE_SIZE];
 
+    static float[] sample(Long2ObjectMap<WeatherSimulation.Cell> snapshot, int chunkX, int chunkZ) {
+        var center = snapshot.get(WeatherSweep.key(chunkX, chunkZ));
+        if (center == null) return null;
+        float sum = 0;
+        int weight = 0;
+        for (int row = 0; row < WEIGHTS.length; row++) {
+            float across = 0;
+            int columns = 0;
+            for (int column = 0; column < WEIGHTS.length; column++) {
+                var neighbor = snapshot.get(WeatherSweep.key(chunkX + column - RADIUS, chunkZ + row - RADIUS));
+                if (neighbor == null) continue;
+                across += neighbor.haboob() * WEIGHTS[column];
+                columns += WEIGHTS[column];
+            }
+            sum += across * WEIGHTS[row];
+            weight += columns * WEIGHTS[row];
+        }
+        int packed = WeatherCellEncoding.encode(center, sum / weight);
+        return new float[]{WeatherCellEncoding.haboob(packed), WeatherCellEncoding.windX(packed), WeatherCellEncoding.windZ(packed)};
+    }
+
     void prepare(Long2ObjectMap<WeatherSimulation.Cell> snapshot, int minX, int minZ) {
         // Read the halo from the same world snapshot, including across packet tile boundaries.
         for (int z = 0; z < PADDED_SIZE; z++) {

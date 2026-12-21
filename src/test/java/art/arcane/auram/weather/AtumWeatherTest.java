@@ -59,6 +59,22 @@ public class AtumWeatherTest {
         assertEquals(0f, front.strength(5, 5), 0f);
     }
 
+    @Test
+    public void sandsightMatchesTileAcrossTheSeamEvenDuringNativeStorms() {
+        var snapshot = new Long2ObjectOpenHashMap<WeatherSimulation.Cell>();
+        snapshot.put(WeatherSweep.key(-1, 0), haboobCell(0));
+        org.junit.Assert.assertNull(HaboobFront.sample(snapshot, 0, 0));
+        var calm = HaboobFront.sample(snapshot, -1, 0);
+        assertEquals(0f, calm[0], 0f);
+        assertEquals(.8f, calm[1], .02f);
+        assertEquals(0f, calm[2], 0f);
+        snapshot.put(WeatherSweep.key(0, 0), haboobCell(1));
+        var front = new HaboobFront();
+        front.prepare(snapshot, -16, 0);
+        int packed = WeatherCellEncoding.encode(haboobCell(0), front.strength(15, 0));
+        assertEquals(WeatherCellEncoding.haboob(packed), HaboobFront.sample(snapshot, -1, 0)[0], 0f);
+    }
+
     private static WeatherSimulation.Cell haboobCell(float strength) {
         return new WeatherSimulation.Cell(new WeatherModel.Sample(0f, 0.9f, 0.8f, 0f), 0f, 1, false, strength);
     }

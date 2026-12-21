@@ -5,14 +5,17 @@ import art.arcane.auram.weather.FluxVisual;
 import art.arcane.auram.weather.OverworldWeather;
 import art.arcane.auram.weather.StormFlash;
 import art.arcane.auram.weather.WeatherCellEncoding;
+import art.arcane.auram.weather.WeatherConfig;
 import art.arcane.auram.weather.WeatherNetwork;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.level.Level;
 import net.minecraftforge.api.distmarker.Dist;
 import net.minecraftforge.client.event.ClientPlayerNetworkEvent;
 import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
 import net.minecraftforge.event.level.LevelEvent;
 import net.minecraftforge.eventbus.api.SubscribeEvent;
 import net.minecraftforge.fml.common.Mod;
@@ -33,6 +36,7 @@ public final class WeatherClient {
     static final int CELL_STRIDE = 6;
     private static final long START = System.nanoTime();
     static final Long2ObjectOpenHashMap<Frame> FRAMES = new Long2ObjectOpenHashMap<>();
+    static final FalloutSurvey SURVEY = new FalloutSurvey();
     static final List<ReceivedFlash> FLASHES = new ArrayList<>();
     static WeatherNetwork.Window window;
     static boolean clear;
@@ -116,6 +120,21 @@ public final class WeatherClient {
 
     public static WeatherNetwork.Window radarWindow(boolean flux) {
         return hasField() && (flux || !window.fluxOnly()) ? window : null;
+    }
+
+    public static int surveyRank() {
+        return window != null && window.surveyRank() > 0 && hasField() ? window.surveyRank() : 0;
+    }
+
+    @SubscribeEvent
+    public static void approach(TickEvent.ClientTickEvent event) {
+        if (event.phase != TickEvent.Phase.END || surveyRank() < 2 || !WeatherConfig.RADIATION_CLICKS.get()) return;
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        if (player != null && player.isAlive() && !client.isPaused() && player.tickCount % 4 == 0
+                && SURVEY.warn(player.getX(), player.getZ(), seconds())) {
+            player.playSound(SoundEvents.UI_BUTTON_CLICK.get(), 0.45f, 1.9f);
+        }
     }
 
     /** Copy the latest server values into the radar grid in chunk order, from northwest to southeast. */
@@ -247,12 +266,14 @@ public final class WeatherClient {
         }
         if (window == null || window.id() != next.id()) {
             FRAMES.clear();
+            SURVEY.reset();
         }
         if (next.radius() == 0 || (window != null && !window.dimension().equals(next.dimension()))) {
             clearFlashes();
         }
         window = next;
         FRAMES.values().removeIf(frame -> !overlaps(frame.x, frame.z));
+        SURVEY.retain(WeatherClient::overlaps);
         revision++;
     }
 
@@ -286,6 +307,7 @@ public final class WeatherClient {
         float now = seconds();
         long key = key(tile.x(), tile.z());
         Frame current = FRAMES.get(key);
+        if (window.surveyRank() > 0) SURVEY.accept(tile, window.surveyRank(), now);
         float[] values = new float[WeatherNetwork.TILE_CELLS * CELL_STRIDE];
         for (int i = 0; i < tile.cells().length; i++) {
             int cell = tile.cells()[i];
@@ -347,6 +369,7 @@ public final class WeatherClient {
     private static void resetWindow() {
         window = null;
         FRAMES.clear();
+        SURVEY.reset();
         clearFlashes();
         WeatherRadarTexture.release();
         revision++;

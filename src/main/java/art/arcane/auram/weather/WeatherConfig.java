@@ -6,6 +6,8 @@ import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 
 public final class WeatherConfig {
     public static final ForgeConfigSpec.EnumValue<WeatherRadarLayer> RADAR_LAYER;
+    public static final ForgeConfigSpec.BooleanValue RADIATION_RADAR;
+    public static final ForgeConfigSpec.BooleanValue RADIATION_CLICKS;
     public static final ForgeConfigSpec CLIENT_SPEC;
     private static Server server;
     private static ForgeConfigSpec serverSpec;
@@ -14,7 +16,12 @@ public final class WeatherConfig {
     static {
         var builder = new ForgeConfigSpec.Builder();
         RADAR_LAYER = builder.comment("Selected weather overlay for the fullscreen map and minimap.")
-                .defineEnum("weatherRadarLayer", WeatherRadarLayer.OFF);
+                .defineEnum("weatherRadarLayer", WeatherRadarLayer.OFF,
+                        java.util.EnumSet.complementOf(java.util.EnumSet.of(WeatherRadarLayer.RADIATION)));
+        RADIATION_RADAR = builder.comment("Show Fallout Survey on both maps, even with Flux Radar on.")
+                .define("radiationRadar", true);
+        RADIATION_CLICKS = builder.comment("Click when approaching fallout with Fallout Survey II.")
+                .define("radiationClicks", true);
         CLIENT_SPEC = builder.build();
     }
 

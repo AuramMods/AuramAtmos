@@ -30,10 +30,19 @@ public class WeatherRadarPreferenceTest {
                 assertEquals(WeatherRadarLayer.WIND, setting.get());
                 WeatherRadarTexture.toggle(WeatherRadarLayer.FLUX);
                 assertEquals(WeatherRadarLayer.OFF, WeatherRadarTexture.visibleLayer());
+                assertEquals(true, WeatherConfig.RADIATION_RADAR.get());
+                WeatherRadarTexture.toggle(WeatherRadarLayer.RADIATION);
+                assertEquals(true, WeatherConfig.RADIATION_CLICKS.get());
+                WeatherConfig.RADIATION_CLICKS.set(false);
+                WeatherConfig.RADIATION_CLICKS.save();
             }
             try (var config = CommentedFileConfig.builder(file).sync().build()) {
                 config.load();
                 spec.setConfig(config);
+                assertEquals(WeatherRadarLayer.FLUX, setting.get());
+                assertEquals(false, WeatherConfig.RADIATION_RADAR.get());
+                assertEquals(false, WeatherConfig.RADIATION_CLICKS.get());
+                WeatherRadarTexture.toggle(WeatherRadarLayer.RADIATION);
                 assertEquals(WeatherRadarLayer.FLUX, setting.get());
                 WeatherRadarTexture.toggle(WeatherRadarLayer.FLUX);
             }
@@ -41,6 +50,8 @@ public class WeatherRadarPreferenceTest {
                 config.load();
                 spec.setConfig(config);
                 assertEquals(WeatherRadarLayer.OFF, setting.get());
+                assertEquals(true, WeatherConfig.RADIATION_RADAR.get());
+                assertEquals(false, WeatherConfig.RADIATION_CLICKS.get());
             }
         } finally {
             spec.setConfig(null);

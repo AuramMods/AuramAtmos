@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(value = {FissionFuelCell.class, SaltVessel.class}, remap = false)
 public abstract class FissionFuelVaporMixin {
-    @Shadow private SolidFissionController controller;
+    @Shadow(remap = false) private SolidFissionController controller;
 
     @Inject(method = "burn", at = @At("RETURN"))
     private void auram$ventBurningFuel(CallbackInfo ci) {

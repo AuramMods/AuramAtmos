@@ -22,14 +22,17 @@ final class WeatherStreaming {
     private final HaboobFront haboobFront = new HaboobFront();
     private final StormFlashScheduler flashes = new StormFlashScheduler();
 
+    private record Delivered(WeatherNetwork.Tile tile, long sentAt) {}
+
     private static final class View {
         private WeatherNetwork.Window window;
+        private ServerPlayer observer;
         private long[] tiles;
         private int cursor;
-        private final Long2ObjectOpenHashMap<WeatherNetwork.Tile> delivered = new Long2ObjectOpenHashMap<>();
+        private final Long2ObjectOpenHashMap<Delivered> delivered = new Long2ObjectOpenHashMap<>();
 
         private void move(ServerPlayer player, int x, int z, int radius, int interval,
-                          ResourceKey<Level> dimension, boolean precipitation) {
+                          ResourceKey<Level> dimension, boolean precipitation, int surveyRank) {
             int minX = Math.floorDiv(x - radius, SIZE);
             int maxX = Math.floorDiv(x + radius, SIZE);
             int minZ = Math.floorDiv(z - radius, SIZE);
@@ -41,7 +44,9 @@ final class WeatherStreaming {
             tiles = IntStream.rangeClosed(minZ, maxZ).boxed()
                     .flatMap(row -> IntStream.rangeClosed(minX, maxX).mapToObj(column -> WeatherSweep.key(column, row)))
                     .sorted(near).mapToLong(Long::longValue).toArray();
-            boolean reset = window == null || Math.abs(x - window.x()) > SIZE * 2 || Math.abs(z - window.z()) > SIZE * 2;
+            boolean reset = observer != player || window == null || surveyRank != window.surveyRank()
+                    || Math.abs(x - window.x()) > SIZE * 2 || Math.abs(z - window.z()) > SIZE * 2;
+            observer = player;
             if (reset) {
                 delivered.clear();
                 cursor = 0;
@@ -52,7 +57,7 @@ final class WeatherStreaming {
             }
             long id = reset ? WINDOWS.incrementAndGet() : window.id();
             window = new WeatherNetwork.Window(id, x, z, radius, interval, dimension, false,
-                    precipitation && !dimension.equals(Level.OVERWORLD));
+                    precipitation && !dimension.equals(Level.OVERWORLD), surveyRank);
             WeatherNetwork.send(player, window);
         }
     }
@@ -66,9 +71,11 @@ final class WeatherStreaming {
             }
             View view = views.computeIfAbsent(player.getUUID(), ignored -> new View());
             var pos = player.chunkPosition();
-            if (view.window == null || view.window.x() != pos.x || view.window.z() != pos.z
+            int surveyRank = WeatherNetwork.surveyRank(player);
+            if (view.observer != player || view.window == null || view.window.surveyRank() != surveyRank
+                    || view.window.x() != pos.x || view.window.z() != pos.z
                     || view.window.radius() != radius || view.window.interval() != interval) {
-                view.move(player, pos.x, pos.z, radius, interval, dimension, simulation.mode.precipitation());
+                view.move(player, pos.x, pos.z, radius, interval, dimension, simulation.mode.precipitation(), surveyRank);
             }
             sendTiles(player, simulation, view);
         }
@@ -94,7 +101,9 @@ final class WeatherStreaming {
         boolean hasFlux = !flux.isEmpty();
         boolean fluxOnly = view.window.fluxOnly();
         boolean dust = view.window.dust();
-        if (fluxOnly && !hasFlux && !hasRadiation && view.delivered.isEmpty()) return;
+        long now = System.nanoTime();
+        boolean surveying = view.window.surveyRank() > 0 && radiation.current(now, view.window.interval());
+        if (fluxOnly && !hasFlux && !hasRadiation && !surveying && view.delivered.isEmpty()) return;
         int[] cells = new int[WeatherNetwork.TILE_CELLS];
         for (int examined = 0; examined < count && sent < MAX_TILES_SENT; examined++) {
             long key = view.tiles[view.cursor];
@@ -107,9 +116,17 @@ final class WeatherStreaming {
             boolean any = false;
             byte[] fluxCells = null;
             byte[] radiationCells = null;
+            byte[] surveyCells = null;
             for (int z = 0; z < SIZE; z++) {
                 for (int x = 0; x < SIZE; x++) {
                     long chunk = WeatherSweep.key(minX + x, minZ + z);
+                    if (surveying) {
+                        byte direction = radiation.survey().get(chunk);
+                        if (direction != 0) {
+                            if (surveyCells == null) surveyCells = new byte[WeatherNetwork.TILE_CELLS];
+                            surveyCells[z * SIZE + x] = view.window.surveyRank() >= 2 ? direction : 1;
+                        }
+                    }
                     if (!fluxOnly) {
                         var cell = snapshot.get(chunk);
                         int value = dust && cell != null ? WeatherCellEncoding.encode(cell, haboobFront.strength(x, z))
@@ -133,16 +150,18 @@ final class WeatherStreaming {
                     }
                 }
             }
-            var previous = view.delivered.get(key);
-            boolean occupied = any || fluxCells != null || radiationCells != null;
+            var last = view.delivered.get(key);
+            var previous = last == null ? null : last.tile();
+            boolean occupied = any || fluxCells != null || radiationCells != null || surveyCells != null;
             if (previous == null ? !occupied
                     : Arrays.equals(previous.cells(), cells) && Arrays.equals(previous.flux(), fluxCells)
-                    && Arrays.equals(previous.radiation(), radiationCells)) {
+                    && Arrays.equals(previous.radiation(), radiationCells) && Arrays.equals(previous.survey(), surveyCells)
+                    && (surveyCells == null || now - last.sentAt() < 4_000_000_000L)) {
                 continue;
             }
-            var tile = new WeatherNetwork.Tile(view.window.id(), tileX, tileZ, cells, fluxCells, radiationCells);
+            var tile = new WeatherNetwork.Tile(view.window.id(), tileX, tileZ, cells, fluxCells, radiationCells, surveyCells);
             WeatherNetwork.send(player, tile);
-            if (occupied) view.delivered.put(key, tile);
+            if (occupied) view.delivered.put(key, new Delivered(tile, now));
             else view.delivered.remove(key);
             cells = new int[WeatherNetwork.TILE_CELLS];
             sent++;

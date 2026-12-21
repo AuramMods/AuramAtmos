@@ -10,5 +10,15 @@
   "auram.map.radar.haboob": "Haboob radar",
   "auram.map.radar.haboob.legend": "Tan marks blowing sand. Bright orange is the strongest part of the storm.",
   "auram.map.radar.flux": "Flux Radar",
-  "auram.map.radar.flux.legend": "Brighter purple marks stronger Thaumcraft flux. Requires Thaumic Sense rank 2."
+  "auram.map.radar.flux.legend": "Brighter purple marks stronger Thaumcraft flux. Requires Thaumic Sense rank 2.",
+  "auram.map.radar.radiation": "Fallout Survey",
+  "auram.map.radar.radiation.legend": "Yellow to red stripes show rising danger. Gray crosses mean unknown.",
+  "auram.map.radar.radiation.mute": "Arrows show drift. Right-click to mute approach clicks.",
+  "auram.map.radar.radiation.unmute": "Arrows show drift. Right-click to turn approach clicks on.",
+  "auram.map.radar.radiation.mark": "Alt-click a destination to mark or clear it. Routes ignore terrain.",
+  "auram.map.radar.radiation.none": "Use a Geiger Counter for exact readings.",
+  "auram.map.radar.radiation.missing": "Not enough recent readings to plot a route.",
+  "auram.map.radar.radiation.direct_only": "White: direct route. No lower readings found.",
+  "auram.map.radar.radiation.detour_found": "White: direct route. Cyan: lower readings.",
+  "auram.map.radar.radiation.partial": "White: gaps in coverage. Cyan: measured route."
 }

@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -162,6 +163,14 @@ final class WeatherSimulation implements AutoCloseable {
         return radiation.snapshot();
     }
 
+    void airFilters(Map<Long, Double> removal) {
+        radiation.filters(removal);
+    }
+
+    double exposure(long key) {
+        return radiation.exposure(key);
+    }
+
     @FunctionalInterface
     private interface FieldOperation<T> {
         T run(WeatherRegionStore.Region region, int slot);
@@ -205,10 +214,15 @@ final class WeatherSimulation implements AutoCloseable {
 
     float windPower(int chunkX, int chunkZ, long gameTime, WeatherSpeed speed) {
         if (mode == Mode.FLUX_ONLY) return WindPower.UNAVAILABLE;
+        var wind = windAt(chunkX, chunkZ, gameTime, speed);
+        return WindPower.multiplier(wind.x(), wind.z());
+    }
+
+    WeatherModel.Wind windAt(int chunkX, int chunkZ, long gameTime, WeatherSpeed speed) {
         Cell cell = cell(chunkX, chunkZ);
         if (cell != null) {
             var sample = cell.sample();
-            return WindPower.multiplier(sample.windX(), sample.windZ());
+            return new WeatherModel.Wind(sample.windX(), sample.windZ());
         }
 
         // Loaded machines outside player coverage can use the same deterministic wind target.
@@ -224,7 +238,7 @@ final class WeatherSimulation implements AutoCloseable {
                 z += weight * anomaly.windZ();
             }
         }
-        return WindPower.multiplier(x, z);
+        return new WeatherModel.Wind(x, z);
     }
 
     Stats stats() {
