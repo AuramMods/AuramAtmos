@@ -96,8 +96,9 @@ final class VaporCompute implements AutoCloseable {
     private Bounds stored = Bounds.EMPTY;
     private Bounds bounds = Bounds.EMPTY;
     private Bounds latestReport = Bounds.EMPTY;
-    private Position reportOrigin;
     private long reportSequence = -1;
+    private long appliedReport = -1;
+    private final Step[] steps = new Step[16];
     private long publishedAt;
     private final DrainSink drainSink;
     private Bounds keep;
@@ -208,12 +209,16 @@ final class VaporCompute implements AutoCloseable {
             topology = input.topology;
             occupancy = input.occupancy;
 
-            if (reportSequence == sequence - 1 && nextOrigin.equals(reportOrigin)) bounds = latestReport;
-            bounds = bounds.translateClipped(-sx, -sy, -sz, grid.side());
-            if (!bounds.empty()) bounds = bounds.expand(grid.side());
-
+            if (reportSequence > appliedReport) {
+                appliedReport = reportSequence;
+                Bounds current = replay(latestReport, reportSequence, sequence - 1, steps, grid.side());
+                if (current != null) bounds = current;
+            }
             additionCount = 0;
-            if (hasSources) prepareAdditions(input);
+            Bounds added = hasSources ? prepareAdditions(input) : Bounds.EMPTY;
+            Step step = new Step(sequence, sx, sy, sz, added);
+            steps[(int) (sequence % steps.length)] = step;
+            bounds = step.advance(bounds, grid.side());
             if (hasVapor()) advanceVapor(input, volumeTexture, atlasLayer, sx, sy, sz);
             else stored = Bounds.EMPTY;
             if (probe != null && probe.measure(start)) logProbe();
@@ -391,24 +396,48 @@ final class VaporCompute implements AutoCloseable {
         vaporIndex ^= 1;
         stored = region;
         publishedAt = System.nanoTime();
-        report.origin = origin;
         report.sequence = sequence;
         report.context = draining ? keepContext : null;
         report.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     }
 
-    private void prepareAdditions(Inputs input) {
+    private Bounds prepareAdditions(Inputs input) {
         additionCount = 0;
         for (var source : input.pulses) addSource(source, input.open);
         for (var source : input.emitters) addSource(source, input.open);
         additionCount = additions.size();
+        Bounds added = Bounds.EMPTY;
         for (int index : additions.keySet()) {
             int x = index % grid.side();
             int y = index / grid.side() % grid.side();
             int z = index / (grid.side() * grid.side());
-            bounds = bounds.include(x, y, z);
+            added = added.include(x, y, z);
         }
-        if (additionCount > 0) bounds = bounds.expand(grid.side());
+        return added;
+    }
+
+    /** What one step can do to the region that holds vapor. */
+    record Step(long sequence, int shiftX, int shiftY, int shiftZ, Bounds added) {
+        Bounds advance(Bounds region, int side) {
+            Bounds next = region.translateClipped(-shiftX, -shiftY, -shiftZ, side);
+            if (!next.empty()) next = next.expand(side);
+            return added.empty() ? next : next.union(added).expand(side);
+        }
+    }
+
+    /**
+     * Brings a report forward over the steps taken since. The GPU often answers more than one step late at low frame
+     * rates. Without this the region would only ever grow, and every pass over it would cost more.
+     *
+     * @return null when a step in between is no longer known
+     */
+    static Bounds replay(Bounds reported, long after, long until, Step[] steps, int side) {
+        for (long sequence = after + 1; sequence <= until; sequence++) {
+            Step step = steps[(int) (sequence % steps.length)];
+            if (step == null || step.sequence != sequence) return null;
+            reported = step.advance(reported, side);
+        }
+        return reported;
     }
 
     private void addSource(VaporVolume.Source source, BitSet open) {
@@ -538,7 +567,6 @@ final class VaporCompute implements AutoCloseable {
             if (report.sequence <= reportSequence) return;
             latestReport = data.get(0) >= data.get(3) ? Bounds.EMPTY
                     : new Bounds(data.get(0), data.get(1), data.get(2), data.get(3), data.get(4), data.get(5));
-            reportOrigin = report.origin;
             reportSequence = report.sequence;
         }
     }
@@ -580,7 +608,8 @@ final class VaporCompute implements AutoCloseable {
     private Report reserveReport() {
         Report selected = reports[0];
         for (Report report : reports) {
-            if (report.fence == 0 || report.sequence < selected.sequence) selected = report;
+            // Give up the newest report when none is free. Replacing the oldest would keep any from ever arriving.
+            if (report.fence == 0 || report.sequence > selected.sequence) selected = report;
             if (report.fence == 0) break;
         }
         if (selected.fence != 0) {
@@ -665,7 +694,6 @@ final class VaporCompute implements AutoCloseable {
         IntBuffer mapped;
         long fence;
         long sequence;
-        Position origin;
         Object context;
     }
 

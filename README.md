@@ -6,7 +6,7 @@ Forge mod `auramatmos` for Minecraft 1.20.1, Forge 47.4.10 and Java 17. It owns 
 
 Run `./gradlew clean build` for the headless tests and reobfuscated `build/libs/AuramAtmos-<version>.jar` with MixinExtras. Install that jar on both sides. The `-slim` and `-smoke-test` jars are not releases. Neither the build nor the runtime needs AuramCore. The Auram pack supplies the Bliss shader and KubeJS recordings.
 
-For the pack, pair Atmos 1.0.1 with AuramCore 1.0.427 or a compatible successor. Never install it alongside Core 1.0.426 or earlier: those jars already contain these classes and channels. Update both sides together.
+For the pack, pair Atmos 1.0.2 with AuramCore 1.0.427 or a compatible successor. Never install it alongside Core 1.0.426 or earlier: those jars already contain these classes and channels. Update both sides together.
 
 ## Integration
 
