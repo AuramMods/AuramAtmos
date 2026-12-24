@@ -8,6 +8,7 @@ import art.arcane.auram.field.WindField;
 import art.arcane.auram.field.WindTopology;
 import it.unimi.dsi.fastutil.ints.Int2FloatOpenHashMap;
 import org.lwjgl.opengl.GL;
+import org.lwjgl.opengl.GL44C;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 
@@ -148,7 +149,7 @@ final class VaporCompute implements AutoCloseable {
             vaporInput = glGenBuffers();
             proposals = glGenBuffers();
             capacity = glGenBuffers();
-            for (Report report : reports) report.buffer = buffer(reportInts * Integer.BYTES, GL_STREAM_READ, false);
+            for (Report report : reports) openReport(report);
         } catch (RuntimeException failure) {
             close();
             throw failure;
@@ -385,7 +386,8 @@ final class VaporCompute implements AutoCloseable {
                     (region.maxZ() - region.minZ()) / 4);
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
         }
-        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
+        glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT
+                | (report.mapped == null ? 0 : GL44C.GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT));
         vaporIndex ^= 1;
         stored = region;
         publishedAt = System.nanoTime();
@@ -525,8 +527,12 @@ final class VaporCompute implements AutoCloseable {
     private void readReport(Report report) {
         try (MemoryStack stack = MemoryStack.stackPush()) {
             IntBuffer data = stack.mallocInt(DRAIN_HEADER_INTS);
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, report.buffer);
-            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, data);
+            if (report.mapped != null) {
+                data.put(0, report.mapped, 0, DRAIN_HEADER_INTS);
+            } else {
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, report.buffer);
+                glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, data);
+            }
             if (report.context != null) readDrain(report, data.get(8));
             if (probe != null) probe.reportComputeFlux((data.get(6) - data.get(7)) / 16777216.0);
             if (report.sequence <= reportSequence) return;
@@ -544,7 +550,8 @@ final class VaporCompute implements AutoCloseable {
         if (entries <= 0) return;
         IntBuffer cells = MemoryUtil.memAllocInt(entries * 3);
         try {
-            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (long) DRAIN_HEADER_INTS * Integer.BYTES, cells);
+            if (report.mapped != null) cells.put(0, report.mapped, DRAIN_HEADER_INTS, entries * 3);
+            else glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, (long) DRAIN_HEADER_INTS * Integer.BYTES, cells);
             for (int i = 0; i < entries; i++) {
                 drainSink.accept(context, cells.get(3 * i), Float.intBitsToFloat(cells.get(3 * i + 1)),
                         Float.intBitsToFloat(cells.get(3 * i + 2)));
@@ -578,13 +585,30 @@ final class VaporCompute implements AutoCloseable {
         }
         if (selected.fence != 0) {
             glDeleteSync(selected.fence);
-            // Replace storage instead of waiting for the previous report.
-            glBindBuffer(GL_SHADER_STORAGE_BUFFER, selected.buffer);
-            glBufferData(GL_SHADER_STORAGE_BUFFER, (long) reportInts * Integer.BYTES, GL_STREAM_READ);
+            // Replace the buffer instead of waiting for the previous report.
+            glDeleteBuffers(selected.buffer);
+            openReport(selected);
         }
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, selected.buffer);
         glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, initialReport);
         return selected;
+    }
+
+    /** Maps the report where the driver allows it, so that reading one needs no GL call once its fence has passed. */
+    private void openReport(Report report) {
+        int bytes = reportInts * Integer.BYTES;
+        report.mapped = null;
+        if (GL.getCapabilities().glBufferStorage == 0) {
+            report.buffer = buffer(bytes, GL_STREAM_READ, false);
+            return;
+        }
+        int access = GL_MAP_READ_BIT | GL44C.GL_MAP_PERSISTENT_BIT | GL44C.GL_MAP_COHERENT_BIT;
+        report.buffer = glGenBuffers();
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, report.buffer);
+        GL44C.glBufferStorage(GL_SHADER_STORAGE_BUFFER, bytes, access | GL44C.GL_DYNAMIC_STORAGE_BIT);
+        ByteBuffer mapped = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, bytes, access);
+        if (mapped == null) throw new IllegalStateException("Could not map a voxel field report");
+        report.mapped = mapped.order(ByteOrder.nativeOrder()).asIntBuffer();
     }
 
     private static int buffer(int bytes, int usage, boolean initialize) {
@@ -638,6 +662,7 @@ final class VaporCompute implements AutoCloseable {
 
     private static final class Report {
         int buffer;
+        IntBuffer mapped;
         long fence;
         long sequence;
         Position origin;
